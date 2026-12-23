@@ -30,6 +30,7 @@ type choice struct{ path, label string }
 
 type entry struct {
 	Profile, Endpoint, Chat string
+	Model, Provider         string
 	Messages                []llm.Message
 	Tokens                  int
 	Tasks                   []string
@@ -68,7 +69,7 @@ func (m *Model) appendEntry() error {
 		}
 		j.path = filepath.Join(dir, time.Now().Format("20060102-150405")+"-"+rand.Text()+".jsonl")
 	}
-	e := entry{Profile: m.cfg.Default, Endpoint: m.cfg.Profiles[m.cfg.Default].BaseURL,
+	e := entry{Profile: m.cfg.Default, Endpoint: m.profile().BaseURL, Model: m.profile().Model, Provider: m.profile().Provider,
 		Chat: m.chat[j.chatLen:], Messages: m.history[j.historyLen:], Tokens: m.tokens,
 		Tasks: m.tasks, Done: m.done, Planning: m.planning, Diffs: j.diffs}
 	data, err := json.Marshal(e)
@@ -161,7 +162,7 @@ func (m *Model) resume(path string) error {
 			return err
 		}
 		p, ok := m.cfg.Profiles[e.Profile]
-		if !ok || p.BaseURL != e.Endpoint || (size != 0 && e.Profile != last.Profile) {
+		if !ok || p.BaseURL != e.Endpoint || (e.Provider != "" && e.Provider != p.Provider) || (size != 0 && e.Profile != last.Profile) {
 			return errors.New("original profile or endpoint unavailable")
 		}
 		chat.WriteString(e.Chat)
@@ -174,6 +175,7 @@ func (m *Model) resume(path string) error {
 		return errors.New("empty session")
 	}
 	m.cfg.Default = last.Profile
+	m.override = last.Model
 	m.chat, m.history, m.tokens = chat.String(), history, last.Tokens
 	m.tasks, m.done, m.planning = last.Tasks, last.Done, last.Planning
 	m.session = &agent.Session{}

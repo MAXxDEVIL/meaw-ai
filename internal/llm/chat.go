@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MAXxDEVIL/meaw-ai/internal/auth"
 	"github.com/MAXxDEVIL/meaw-ai/internal/config"
 )
 
@@ -26,10 +27,11 @@ type Call struct {
 	} `json:"function"`
 }
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Calls   []Call `json:"tool_calls,omitempty"`
-	CallID  string `json:"tool_call_id,omitempty"`
+	Role    string            `json:"role"`
+	Content string            `json:"content"`
+	Calls   []Call            `json:"tool_calls,omitempty"`
+	CallID  string            `json:"tool_call_id,omitempty"`
+	Parts   []json.RawMessage `json:"parts,omitempty"`
 }
 
 type Client struct {
@@ -43,11 +45,22 @@ func (c Client) request(ctx context.Context, method, path string, data []byte) (
 	if err != nil {
 		return nil, err
 	}
-	if name := c.Profile.KeyEnv; name != "" {
-		key := os.Getenv(name)
-		if key == "" && name != "MEAW_API_KEY" {
-			return nil, fmt.Errorf("set %s first", name)
+	key, oauth, err := auth.Resolve(ctx, c.Profile)
+	if err != nil {
+		return nil, err
+	}
+	switch c.Profile.Provider {
+	case "anthropic":
+		req.Header.Set("anthropic-version", "2023-06-01")
+		req.Header.Set("x-api-key", key)
+	case "gemini":
+		if oauth {
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("x-goog-user-project", os.Getenv("MEAW_GOOGLE_PROJECT"))
+		} else {
+			req.Header.Set("x-goog-api-key", key)
 		}
+	default:
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
@@ -59,12 +72,15 @@ func (c Client) request(ctx context.Context, method, path string, data []byte) (
 	}
 	if resp.StatusCode != 200 {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("provider: %s (check profile, key and model)", resp.Status)
+		return nil, fmt.Errorf("provider: HTTP %d (check profile, key and model)", resp.StatusCode)
 	}
 	return resp.Body, nil
 }
 
 func (c *Client) Stream(ctx context.Context, messages []Message, tools []any, emit func(string)) (Message, int, error) {
+	if c.Profile.Provider == "anthropic" || c.Profile.Provider == "gemini" {
+		return c.native(ctx, messages, tools, emit)
+	}
 	if c.Profile.Model == "" {
 		body, err := c.request(ctx, "GET", "/models", nil)
 		if err != nil {

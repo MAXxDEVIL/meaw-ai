@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +40,9 @@ type Model struct {
 	diffs                 []string
 	choice                int
 	viewDiff              bool
+	pickingModel          bool
+	override              string
+	login                 *signIn
 }
 
 func New(cfg config.Config) Model {
@@ -136,22 +138,12 @@ func (m *Model) submit() tea.Cmd {
 		m.planning = true
 		prompt = strings.TrimSpace(strings.TrimPrefix(prompt, "/plan "))
 	case prompt == "/model":
-		m.chat += "\nProfiles: " + strings.Join(slices.Sorted(maps.Keys(m.cfg.Profiles)), ", ") + "\nUse /model NAME"
+		m.models()
 		return nil
+	case prompt == "/login" || strings.HasPrefix(prompt, "/login ") || prompt == "/logout" || strings.HasPrefix(prompt, "/logout ") || prompt == "/link" || strings.HasPrefix(prompt, "/link "):
+		return m.credentials(prompt)
 	case strings.HasPrefix(prompt, "/model "):
-		name := strings.TrimSpace(strings.TrimPrefix(prompt, "/model "))
-		if _, ok := m.cfg.Profiles[name]; !ok {
-			m.chat += "\nUnknown profile. Try /model."
-			return nil
-		}
-		m.cfg.Default = name
-		m.session = &agent.Session{}
-		m.log = journal{}
-		m.diffs = nil
-		m.history = nil
-		m.tasks = nil
-		m.tokens = 0
-		m.chat = "New chat: " + name
+		m.selectModel(strings.TrimPrefix(prompt, "/model "))
 		return nil
 	case strings.HasPrefix(prompt, "/"):
 		m.chat += "\nUnknown command. Try /help."
@@ -166,12 +158,27 @@ func (m *Model) submit() tea.Cmd {
 		m.tasks = nil
 		m.planScroll = 0
 	}
-	go m.session.Run(ctx, &llm.Client{Profile: m.cfg.Profiles[m.cfg.Default]}, m.history, prompt, m.planning, events)
+	go m.session.Run(ctx, &llm.Client{Profile: m.profile()}, m.history, prompt, m.planning, events)
 	return tea.Batch(next(events), tick())
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case linkUpdate:
+		if m.login == nil {
+			return m, nil
+		}
+		if msg.url != "" {
+			m.login.link = msg.url
+			updates := m.login.updates
+			return m, func() tea.Msg { return <-updates }
+		}
+		if msg.err != nil {
+			m.chat += "\nLogin: " + msg.err.Error()
+		} else {
+			m.chat += "\nLinked " + m.login.name + ". Use /model " + m.login.name
+		}
+		m.login = nil
 	case agent.Event:
 		if msg.Plan != nil {
 			m.tasks = slices.Clone(msg.Tasks)
@@ -217,7 +224,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(1, m.width-5))
 	case tea.PasteMsg:
-		if m.buf != nil {
+		if m.login != nil {
+			if m.login.cancel == nil {
+				m.login.secret = append(m.login.secret, []rune(strings.TrimSpace(msg.Content))...)
+			}
+		} else if m.buf != nil {
 			if !m.buf.discard && !m.buf.searching {
 				m.buf.insert(msg.Content)
 			}
@@ -225,6 +236,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input, _ = m.input.Update(msg)
 		}
 	case tea.KeyPressMsg:
+		if m.login != nil {
+			m.loginKey(msg)
+			return m, nil
+		}
 		if m.buf != nil {
 			m.edit(msg)
 			return m, nil
@@ -237,8 +252,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.choice = min(len(m.choices)-1, m.choice+1)
 			case "esc":
 				m.choices = nil
+				m.pickingModel = false
+			case "e":
+				if m.pickingModel {
+					name, _, _ := strings.Cut(m.choices[m.choice].path, " ")
+					m.input.SetValue("/model " + name + " ")
+					m.input.CursorEnd()
+					m.pickingModel = false
+					m.choices = nil
+				}
 			case "enter":
-				if err := m.resume(m.choices[m.choice].path); err != nil {
+				if m.pickingModel {
+					m.selectModel(m.choices[m.choice].path)
+					m.pickingModel = false
+				} else if err := m.resume(m.choices[m.choice].path); err != nil {
 					m.chat += "\nResume: " + err.Error()
 				}
 				m.choices = nil
@@ -387,7 +414,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	default:
-		if m.events == nil && !m.help && m.buf == nil && len(m.choices) == 0 && !m.viewDiff {
+		if m.events == nil && m.login == nil && !m.help && m.buf == nil && len(m.choices) == 0 && !m.viewDiff {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
 			return m, cmd
@@ -454,6 +481,13 @@ func (m Model) render() string {
 	plan := m.planView()
 	var body string
 	switch {
+	case m.login != nil:
+		content, hint := m.loginView()
+		body = pane(m.width, "Sign in", content, true)
+		footer = hint
+	case m.pickingModel:
+		body = pane(m.width, "Models", m.picker(), true)
+		footer = "↑↓ select · Enter use · e model ID · Esc back"
 	case m.buf != nil:
 		label, content, hint := m.buf.view(m.planWidth()-4, m.height-7)
 		body = pane(m.planWidth(), label, content, true)
@@ -496,7 +530,7 @@ func (m Model) render() string {
 		}
 		body = pane(m.width, name, strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
 	case m.help:
-		help := lines("Ctrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/model /plan /undo /quit", m.width)
+		help := lines("Ctrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/model /plan /undo /quit\n/login /link /logout PROFILE", m.width)
 		body = pane(m.width, "Shortcuts", strings.Join(help[:min(len(help), m.height-7)], "\n"), true)
 		footer = "  PgUp/PgDn scroll · F1 help"
 	case m.width >= 64:
