@@ -22,7 +22,24 @@ key_env = "OPENAI_API_KEY"
 
 Keep keys in environment variables. Setting `MEAW_BASE_URL` adds and selects an `env` profile using `MEAW_MODEL` and optional `MEAW_API_KEY`.
 
-Use `/model` to list profiles, `/model NAME` to start a fresh chat, and `/quit` to exit. Press F1 for help, PgUp/PgDn to scroll, and Esc to cancel. Chat history lasts only for the current session.
+Use `/model` to list profiles, `/model NAME` to start a fresh chat, and `/quit` to exit. Press F1 for help, PgUp/PgDn to scroll, and Esc to cancel.
+
+## Edit a file
+
+Enter `/open relative/path` or press Ctrl+B and type the path. The editor accepts existing UTF-8 files up to 64 KiB inside the workspace. It appears beside chat in terminals at least 64 columns wide. In narrower terminals it fills the window.
+
+- Use arrows, Home, End, PgUp and PgDn to navigate. Type or paste to insert text.
+- Press Ctrl+F, enter a case-sensitive search, and press Enter. F3 finds the next match.
+- Ctrl+S saves. If the file changed on disk, Meaw refuses to overwrite it. Esc closes the editor and asks before discarding unsaved changes.
+- `/undo` also works for manual saves. Opening a file does not send its contents to the model.
+
+## Resume and export
+
+Meaw saves conversation updates after each turn, manual save and undo. Use `/resume` or `/sessions` to select a conversation from the current workspace. Press Enter to open it or Esc to cancel. The original profile and endpoint must still be available. Resuming restores chat, model context, the checklist, and reviewed diffs. It does not replay commands or restore session permissions or the undo stack.
+
+Use `/diff` or Ctrl+O to review prior diff decisions. `/export` writes the visible chat transcript as a private Markdown file and prints its location.
+
+**Privacy:** Local JSONL files and snapshots under `~/.meaw/sessions/` are unencrypted. They can contain prompts, code, file contents, and command output. They remain until you delete them. Review exports before sharing.
 
 ## Plan and review
 
