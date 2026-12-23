@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -44,7 +45,8 @@ func (s *Session) granted(command string) bool {
 		return true
 	}
 	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0600 && info.Size() == 0
+	// Windows uses the profile directory's inherited ACL, not Unix permission bits.
+	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm() == 0600) && info.Size() == 0
 }
 
 func (s *Session) Remember(command string, persistent bool) error {

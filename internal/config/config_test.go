@@ -9,6 +9,7 @@ import (
 func TestProfiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("MEAW_BASE_URL", "")
 	dir := filepath.Join(home, ".meaw")
 	if err := os.Mkdir(dir, 0700); err != nil {

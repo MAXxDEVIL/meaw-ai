@@ -84,6 +84,13 @@ func TestApproval(t *testing.T) {
 	}
 }
 
+func TestShell(t *testing.T) {
+	result, err := shell(t.Context(), t.TempDir(), "echo meaw")
+	if err != nil || strings.TrimSpace(result) != "meaw" {
+		t.Fatal(result, err)
+	}
+}
+
 func TestTools(t *testing.T) {
 	s := &Session{dir: t.TempDir()}
 	dir := t.TempDir()

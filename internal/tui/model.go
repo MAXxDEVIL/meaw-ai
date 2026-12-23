@@ -96,6 +96,17 @@ func (m *Model) submit() tea.Cmd {
 	case prompt == "/help":
 		m.help = true
 		return nil
+	case prompt == "/config":
+		p := m.profile()
+		model := p.Model
+		if model == "" {
+			model = "auto"
+		}
+		m.chat += fmt.Sprintf("\n~/.meaw/config.toml\nProfile: %s\nModel: %s\nEndpoint: %s", m.cfg.Default, model, p.BaseURL)
+		if p.KeyEnv != "" {
+			m.chat += "\nKey variable: " + p.KeyEnv
+		}
+		return nil
 	case prompt == "/open" || strings.HasPrefix(prompt, "/open "):
 		m.open(strings.TrimSpace(strings.TrimPrefix(prompt, "/open")))
 		return nil
@@ -530,7 +541,7 @@ func (m Model) render() string {
 		}
 		body = pane(m.width, name, strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
 	case m.help:
-		help := lines("Ctrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/model /plan /undo /quit\n/login /link /logout PROFILE", m.width)
+		help := lines("Ctrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/model /plan /undo /quit\n/login /link /logout PROFILE\n/config  /sessions  /diff", m.width)
 		body = pane(m.width, "Shortcuts", strings.Join(help[:min(len(help), m.height-7)], "\n"), true)
 		footer = "  PgUp/PgDn scroll · F1 help"
 	case m.width >= 64:

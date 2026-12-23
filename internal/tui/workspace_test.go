@@ -2,6 +2,7 @@ package tui
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 func workspace(t *testing.T) Model {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Chdir(t.TempDir())
 	m := New(config.Config{Default: "local", Profiles: map[string]config.Profile{"local": {BaseURL: "http://localhost:11434/v1"}}})
 	m.width, m.height = 80, 16
@@ -88,7 +90,7 @@ func TestSessionRoundTrip(t *testing.T) {
 	m.tokens = 33
 	m.record()
 	info, err := os.Stat(m.log.path)
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatal(info, err)
 	}
 	next := New(m.cfg)

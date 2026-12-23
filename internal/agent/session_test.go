@@ -128,6 +128,7 @@ func TestUndoNewFile(t *testing.T) {
 
 func TestCommandPermissions(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Chdir(t.TempDir())
 	s := &Session{}
 	if err := s.Remember("go test", false); err != nil {

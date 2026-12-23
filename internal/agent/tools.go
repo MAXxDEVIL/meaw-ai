@@ -42,7 +42,7 @@ var planSchemas = append(slices.Clone(readSchemas), schema("todo", "Submit the i
 var schemas = append(slices.Clone(readSchemas),
 	schema("write_file", "Create or replace a complete text file.", "path", "content"),
 	schema("edit_file", "Replace exactly one occurrence of old with new.", "path", "old", "new"),
-	schema("run_shell", "Run a shell command with user approval.", "command"),
+	schema("run_shell", "Run a "+shellName+" command with user approval.", "command"),
 )
 var approvedSchemas = append(slices.Clone(schemas), schema("complete", "Mark an approved task complete by its 1-based number as a string.", "number"))
 
@@ -304,10 +304,8 @@ func (o *output) Write(b []byte) (int, error) {
 func shell(ctx context.Context, dir, command string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	configureShell(cmd)
+	cmd := shellCommand(ctx, command)
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
 	cmd.WaitDelay = time.Second
 	var out output
 	cmd.Stdout, cmd.Stderr = &out, &out

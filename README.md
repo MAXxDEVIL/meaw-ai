@@ -1,7 +1,30 @@
 # meaw-ai
 A terminal-first AI coding agent that helps you understand codebases, plan and implement changes, fix bugs, write tests, and run development tools. Flexible AI model integrations keep you in control while bringing coding assistance into your everyday workflow.
 
-## Run the chat preview
+## Install
+
+From a checkout with Go 1.27.5 or newer, run:
+
+```sh
+go install ./cmd/meaw
+meaw --version
+```
+
+Ensure `go env GOBIN` is on your PATH. When it is empty, use the `bin` directory under `go env GOPATH`. Run `meaw` from the project you want to edit. Install Git for ignore checks in Git workspaces.
+
+### Release archives
+
+When a [release](https://github.com/MAXxDEVIL/meaw-ai/releases) is available, download `checksums.txt` and the archive matching your platform. Use `amd64` for Intel/AMD x64, `arm64` for Apple silicon or ARM64. Compare the archive's SHA-256 digest with its entry in `checksums.txt` before extraction.
+
+| Platform | Archive | Verify |
+| --- | --- | --- |
+| Linux | `meaw_VERSION_linux_ARCH.tar.gz` | `sha256sum ARCHIVE` |
+| macOS | `meaw_VERSION_darwin_ARCH.tar.gz` | `shasum -a 256 ARCHIVE` |
+| Windows | `meaw_VERSION_windows_ARCH.zip` | `Get-FileHash ARCHIVE -Algorithm SHA256` |
+
+On Linux or macOS, extract the archive into an empty directory. From that directory, run `mkdir -p "$HOME/.local/bin"` and `install -m 755 meaw "$HOME/.local/bin/meaw"`. Add `$HOME/.local/bin` to PATH. On Windows, extract the ZIP and add the folder containing `meaw.exe` to your user PATH. Open a new terminal and verify `meaw --version`. The archives are unsigned.
+
+## First run
 
 Run `go run ./cmd/meaw` here, or build with `go build -o meaw ./cmd/meaw` and launch the binary from a trusted project directory. The launch directory is the workspace.
 
@@ -22,7 +45,7 @@ key_env = "OPENAI_API_KEY"
 
 Keep keys in environment variables. Setting `MEAW_BASE_URL` adds and selects an `env` profile using `MEAW_MODEL` and optional `MEAW_API_KEY`.
 
-Use `/model` to list profiles, `/model NAME` to start a fresh chat, and `/quit` to exit. Press F1 for help, PgUp/PgDn to scroll, and Esc to cancel.
+Use `/model` to list profiles, `/model NAME` to start a fresh chat, `/config` to check the selected endpoint and model, and `/quit` to exit. Press F1 for help, PgUp/PgDn to scroll, and Esc to cancel.
 
 ## Providers and accounts
 
@@ -75,3 +98,11 @@ Use `/diff` or Ctrl+O to review prior diff decisions. `/export` writes the visib
 **Permissions:** Reads, listings, and searches can send workspace data to the selected provider automatically. Git exclusions apply when launched at a Git root. Shell commands run as your user, outside the file tools' workspace restrictions. Undo does not cover shell commands.
 
 Press `y` to run a command once or `n` to deny. For an exact command in this directory, `s` allows repeats this session and `!` allows repeats across restarts. Both require confirmation. Only remember commands you trust even if project scripts change. To revoke all saved grants, close Meaw and remove the permission files under `~/.meaw/permissions/`.
+
+Linux and macOS commands use `/bin/sh`. Windows uses Windows PowerShell without loading profiles. On Windows, cancellation stops the shell but child processes may continue. Keep the `.meaw` directory private to your OS account.
+
+## Development and release
+
+Run `go test -race ./...`, `go vet ./...` and `golangci-lint run` on Linux. Validate packaging with `goreleaser check`. From a clean output directory, run `goreleaser release --snapshot` to build all six archives and `dist/checksums.txt` locally without publishing.
+
+GitHub Actions tests pull requests, pushes to `main`, and version tags on Linux, macOS and Windows. Pushing a `vMAJOR.MINOR.PATCH` tag creates a draft GitHub release after tests pass. Review its assets and checksums before publishing.
