@@ -28,7 +28,13 @@ type Model struct {
 	events                <-chan agent.Event
 	cancel                context.CancelFunc
 	pending               agent.Event
+	remember              string
 	scroll, tokens, frame int
+	session               *agent.Session
+	planning, editing     bool
+	tasks                 []string
+	done                  map[int]bool
+	selected, planScroll  int
 }
 
 func New(cfg config.Config) Model {
@@ -37,7 +43,7 @@ func New(cfg config.Config) Model {
 	in.CharLimit = 8192
 	in.SetVirtualCursor(true)
 	in.Focus()
-	return Model{cfg: cfg, input: in}
+	return Model{cfg: cfg, input: in, session: &agent.Session{}}
 }
 
 func (Model) Init() tea.Cmd { return nil }
@@ -82,6 +88,22 @@ func (m *Model) submit() tea.Cmd {
 	case prompt == "/help":
 		m.help = true
 		return nil
+	case prompt == "/undo":
+		path, err := m.session.Undo()
+		if err != nil {
+			m.chat += "\nUndo: " + err.Error()
+			return nil
+		}
+		m.chat += "\nUndid change to " + path
+		m.history = append(m.history, llm.Message{Role: "user", Content: fmt.Sprintf("I undid the last edit to %q. Read it again before editing.", path)})
+		m.tasks = nil
+		return nil
+	case prompt == "/plan":
+		m.planning = !m.planning
+		return nil
+	case strings.HasPrefix(prompt, "/plan "):
+		m.planning = true
+		prompt = strings.TrimSpace(strings.TrimPrefix(prompt, "/plan "))
 	case prompt == "/model":
 		m.chat += "\nProfiles: " + strings.Join(slices.Sorted(maps.Keys(m.cfg.Profiles)), ", ") + "\nUse /model NAME"
 		return nil
@@ -93,6 +115,7 @@ func (m *Model) submit() tea.Cmd {
 		}
 		m.cfg.Default = name
 		m.history = nil
+		m.tasks = nil
 		m.tokens = 0
 		m.chat = "New chat: " + name
 		return nil
@@ -105,14 +128,26 @@ func (m *Model) submit() tea.Cmd {
 	m.cancel = cancel
 	events := make(chan agent.Event, 16)
 	m.events = events
-	go agent.Run(ctx, &llm.Client{Profile: m.cfg.Profiles[m.cfg.Default]}, m.history, prompt, events)
+	if m.planning {
+		m.tasks = nil
+		m.planScroll = 0
+	}
+	go m.session.Run(ctx, &llm.Client{Profile: m.cfg.Profiles[m.cfg.Default]}, m.history, prompt, m.planning, events)
 	return tea.Batch(next(events), tick())
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case agent.Event:
-		if msg.Approval != nil {
+		if msg.Plan != nil {
+			m.tasks = slices.Clone(msg.Tasks)
+			m.done = make(map[int]bool)
+			m.pending = msg
+			m.selected, m.scroll = 0, 0
+			m.help = false
+		} else if msg.Completed > 0 {
+			m.done[msg.Completed] = true
+		} else if msg.Approval != nil {
 			m.pending = msg
 			m.help, m.plan = false, false
 			m.scroll = 0
@@ -125,6 +160,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, next(m.events)
 	case end:
+		m.remember = ""
+		if m.pending.Plan != nil {
+			m.tasks = nil
+		}
+		if m.editing {
+			m.input.Reset()
+			m.editing = false
+		}
 		m.cancel()
 		m.cancel = nil
 		m.events = nil
@@ -151,6 +194,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.quitUntil = time.Time{}
 		key := msg.String()
+		if m.remember != "" {
+			if key == "y" && m.width >= 32 && m.height >= 9 {
+				err := m.session.Remember(m.pending.Command, m.remember == "always")
+				if err != nil {
+					m.chat += "\nCould not remember permission: " + err.Error()
+				}
+				m.pending.Approval <- err == nil
+				m.pending = agent.Event{}
+				m.scroll = 0
+			}
+			m.remember = ""
+			return m, nil
+		}
+		if m.editing {
+			switch key {
+			case "enter":
+				task := strings.TrimSpace(m.input.Value())
+				if task == "" {
+					return m, nil
+				}
+				m.tasks[m.selected] = task
+				m.scroll = 0
+			case "esc":
+			default:
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(msg)
+				return m, cmd
+			}
+			m.input.Reset()
+			m.editing = false
+			return m, nil
+		}
 		if key == "esc" && m.cancel != nil {
 			m.cancel()
 			m.chat += "\nCancelled."
@@ -158,11 +233,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-8)
-			if m.pending.Approval != nil {
+			if m.pending.Approval != nil || m.pending.Plan != nil {
 				if key == "pgup" {
 					m.scroll = max(0, m.scroll-step)
 				} else {
 					m.scroll = min(m.reviewMax(), m.scroll+step)
+				}
+			} else if m.plan {
+				if key == "pgup" {
+					m.planScroll = max(0, m.planScroll-step)
+				} else {
+					m.planScroll = min(m.planMax(), m.planScroll+step)
 				}
 			} else if key == "pgup" {
 				m.scroll = min(m.chatMax(), m.scroll+step)
@@ -171,9 +252,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.pending.Plan != nil {
+			return m.reviewPlan(msg), nil
+		}
 		if m.pending.Approval != nil {
-			if key == "n" || (key == "y" && m.width >= 32 && m.height >= 9 && m.scroll == m.reviewMax()) {
-				m.pending.Approval <- key == "y"
+			if m.pending.Command != "" && (key == "s" || key == "!") && m.width >= 32 && m.height >= 9 && m.scroll == m.reviewMax() {
+				m.remember = "session"
+				if key == "!" {
+					m.remember = "always"
+				}
+				return m, nil
+			}
+			yes := key == "y" || m.pending.Diff && key == "a"
+			if key == "n" || key == "r" || (yes && m.width >= 32 && m.height >= 9 && m.scroll == m.reviewMax()) {
+				m.pending.Approval <- yes
 				m.pending = agent.Event{}
 				m.scroll = 0
 			}
@@ -184,7 +276,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.help = !m.help
 		case "esc":
 			m.help = false
-		case "tab", "ctrl+p":
+		case "ctrl+p":
+			if m.events == nil {
+				m.planning = !m.planning
+				m.help = false
+			}
+		case "tab":
 			m.help = false
 			m.plan = !m.plan
 		case "enter":
@@ -218,7 +315,7 @@ func lines(text string, width int) []string {
 	return strings.Split(lipgloss.Wrap(safe(text), max(1, width-4), ""), "\n")
 }
 func (m Model) chatMax() int   { return max(0, len(lines(m.chat, m.chatWidth()))-max(1, m.height-7)) }
-func (m Model) reviewMax() int { return max(0, len(lines(m.pending.Text, m.width))-max(1, m.height-7)) }
+func (m Model) reviewMax() int { return max(0, len(m.reviewRows())-max(1, m.height-7)) }
 
 func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
@@ -233,7 +330,14 @@ func (m Model) render() string {
 	}
 	accent := lipgloss.Color("#53DCC2")
 	title := lipgloss.NewStyle().Bold(true).Foreground(accent)
-	header := title.Render("  meaw") + fmt.Sprintf("  %s  %d tokens", safe(m.cfg.Default), m.tokens)
+	mode := "Chat"
+	if m.planning {
+		mode = "Plan"
+	}
+	if m.planning && m.events != nil && len(m.tasks) > 0 && m.pending.Plan == nil {
+		mode = "Implement"
+	}
+	header := title.Render("  meaw") + fmt.Sprintf("  %s  %s  %d tokens", mode, safe(m.cfg.Default), m.tokens)
 	footer := m.input.View()
 	if m.events != nil {
 		footer = fmt.Sprintf("  %c Working   Esc cancel", "|/-\\"[m.frame%4])
@@ -250,25 +354,44 @@ func (m Model) render() string {
 		return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).
 			Padding(0, 1).Width(width).Height(m.height - 2).Render(name + "\n\n" + text)
 	}
-	chat := "Tab switch · F1 help"
+	chat := "Ctrl+P plan · F1 help"
 	if m.chat != "" {
 		rows := lines(m.chat, m.chatWidth())
 		end := len(rows) - min(m.scroll, m.chatMax())
 		chat = strings.Join(rows[max(0, end-(m.height-7)):end], "\n")
 	}
-	const plan = "No tasks yet."
+	plan := m.planView()
 	var body string
 	switch {
-	case m.pending.Approval != nil:
-		rows := lines(m.pending.Text, m.width)
+	case m.pending.Plan != nil || m.pending.Approval != nil:
+		rows := m.reviewRows()
 		start := min(m.scroll, m.reviewMax())
-		body = pane(m.width, "Approval", strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
+		name := "Approval"
 		footer = "  y approve once   n deny"
-		if start < m.reviewMax() {
-			footer = "  PgDn review more   n deny"
+		if m.pending.Command != "" {
+			footer = "y once n deny s session ! always"
 		}
+		if m.remember != "" {
+			footer = "Auto-run here (" + m.remember + ")? y/n"
+		}
+		if m.pending.Diff {
+			name = "File diff"
+			footer = "  a accept   r reject"
+		}
+		if m.pending.Plan != nil {
+			name = "Plan · ↑↓ select"
+			footer = "Enter approve  e edit  d deny"
+		}
+		if start < m.reviewMax() {
+			footer = "  PgDn review more   Esc stop"
+		}
+		if m.editing {
+			name = "Edit task · Enter saves"
+			footer = m.input.View()
+		}
+		body = pane(m.width, name, strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
 	case m.help:
-		body = pane(m.width, "Shortcuts", "Tab switch · Esc close\n/model  /help  /quit", true)
+		body = pane(m.width, "Shortcuts", "Ctrl+P plan · Tab pane\n/model /plan /undo /quit", true)
 		footer = "  PgUp/PgDn scroll · F1 help"
 	case m.width >= 64:
 		left := m.width * 3 / 5

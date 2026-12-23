@@ -56,3 +56,30 @@ func TestReview(t *testing.T) {
 		t.Fatal("review failed")
 	}
 }
+
+func TestEditPlan(t *testing.T) {
+	reply := make(chan []string, 1)
+	var m tea.Model = New(config.Config{})
+	for _, msg := range []tea.Msg{
+		tea.WindowSizeMsg{Width: 80, Height: 20},
+		agent.Event{Plan: reply, Tasks: []string{"First", "Second"}},
+		tea.KeyPressMsg{Code: tea.KeyDown},
+		tea.KeyPressMsg{Code: 'e'},
+		tea.KeyPressMsg{Code: 'x', Text: "x"},
+		tea.KeyPressMsg{Code: tea.KeyEnter},
+	} {
+		m, _ = m.Update(msg)
+	}
+	if len(reply) != 0 {
+		t.Fatal("editing approved plan")
+	}
+	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	select {
+	case tasks := <-reply:
+		if len(tasks) != 2 || tasks[1] != "Secondx" {
+			t.Fatal(tasks)
+		}
+	default:
+		t.Fatal("approval missing")
+	}
+}

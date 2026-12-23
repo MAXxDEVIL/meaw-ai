@@ -33,14 +33,18 @@ func schema(name, description string, fields ...string) any {
 	}}
 }
 
-var schemas = []any{
+var readSchemas = []any{
 	schema("list_dir", "List directory entries. Use . for root.", "path"),
 	schema("read_file", "Read a UTF-8 file up to 64 KiB.", "path"),
 	schema("grep", "Search a file or directory recursively with a Go regex.", "path", "pattern"),
+}
+var planSchemas = append(slices.Clone(readSchemas), schema("todo", "Submit the implementation plan for approval. Put one task per line in tasks.", "tasks"))
+var schemas = append(slices.Clone(readSchemas),
 	schema("write_file", "Create or replace a complete text file.", "path", "content"),
 	schema("edit_file", "Replace exactly one occurrence of old with new.", "path", "old", "new"),
 	schema("run_shell", "Run a shell command with user approval.", "command"),
-}
+)
+var approvedSchemas = append(slices.Clone(schemas), schema("complete", "Mark an approved task complete by its 1-based number as a string.", "number"))
 
 func allowed(root *os.Root, path string) error {
 	if !fs.ValidPath(path) || !filepath.IsLocal(path) || strings.Contains(path, `\`) {
@@ -83,7 +87,7 @@ func read(root *os.Root, path string) (string, error) {
 	return string(data), nil
 }
 
-func execute(ctx context.Context, root *os.Root, name, args string, approve func(string) bool) (string, error) {
+func (s *Session) execute(ctx context.Context, root *os.Root, name, args string, approve func(string) bool) (string, error) {
 	var a map[string]string
 	if json.Unmarshal([]byte(args), &a) != nil {
 		return "", errors.New("invalid tool arguments")
@@ -129,10 +133,14 @@ func execute(ctx context.Context, root *os.Root, name, args string, approve func
 			}
 			content = strings.Replace(before, a["old"], a["new"], 1)
 		}
-		if !ok || len(content) > limit {
-			return "", errors.New("missing or oversized content")
+		if !ok || len(content) > limit || strings.ContainsRune(content, 0) {
+			return "", errors.New("missing, binary or oversized content")
 		}
-		if !approve(fmt.Sprintf("%s %+q\nNew file contents:\n%+q", name, path, content)) {
+		if !create && content == before {
+			return "unchanged", nil
+		}
+		c := change{path, before, content, create}
+		if !approve(c.diff()) {
 			return "", errDenied
 		}
 		if ctx.Err() != nil {
@@ -145,7 +153,10 @@ func execute(ctx context.Context, root *os.Root, name, args string, approve func
 		if create && !errors.Is(err, os.ErrNotExist) || !create && (err != nil || now != before) {
 			return "", errors.New("file changed during review")
 		}
-		return "saved", save(root, path, content, create)
+		if err := s.apply(root, c); err != nil {
+			return "", err
+		}
+		return "saved", nil
 	default:
 		return "", errors.New("unknown tool")
 	}

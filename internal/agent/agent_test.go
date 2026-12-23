@@ -12,6 +12,7 @@ import (
 )
 
 func TestGitExclusions(t *testing.T) {
+	s := &Session{dir: t.TempDir()}
 	dir := t.TempDir()
 	if err := exec.Command("git", "init", "-q", dir).Run(); err != nil {
 		t.Fatal(err)
@@ -26,11 +27,11 @@ func TestGitExclusions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := execute(t.Context(), root, "list_dir", `{"path":"."}`, nil)
+	result, err := s.execute(t.Context(), root, "list_dir", `{"path":"."}`, nil)
 	if err != nil || strings.Contains(result, "private") || !strings.Contains(result, "public") {
 		t.Fatal(result, err)
 	}
-	if _, err := execute(t.Context(), root, "read_file", `{"path":"private"}`, nil); err == nil {
+	if _, err := s.execute(t.Context(), root, "read_file", `{"path":"private"}`, nil); err == nil {
 		t.Fatal("read ignored file")
 	}
 }
@@ -59,7 +60,8 @@ func TestApproval(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, yes := range []bool{false, true} {
 		events := make(chan Event)
-		go Run(t.Context(), fake{t}, nil, "write demo", events)
+		s := &Session{dir: t.TempDir()}
+		go s.Run(t.Context(), fake{t}, nil, "write demo", false, events)
 		var asked, finished bool
 		var tokens int
 		for e := range events {
@@ -83,6 +85,7 @@ func TestApproval(t *testing.T) {
 }
 
 func TestTools(t *testing.T) {
+	s := &Session{dir: t.TempDir()}
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -101,16 +104,16 @@ func TestTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	yes := func(string) bool { return true }
-	if _, err := execute(t.Context(), root, "edit_file", `{"path":"a","old":"foo","new":"bar"}`, yes); err == nil {
+	if _, err := s.execute(t.Context(), root, "edit_file", `{"path":"a","old":"foo","new":"bar"}`, yes); err == nil {
 		t.Fatal("ambiguous edit")
 	}
-	if _, err := execute(t.Context(), root, "edit_file", `{"path":"a","old":"foo foo","new":"bar"}`, yes); err != nil {
+	if _, err := s.execute(t.Context(), root, "edit_file", `{"path":"a","old":"foo foo","new":"bar"}`, yes); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := execute(t.Context(), root, "grep", `{"path":".","pattern":"bar"}`, yes); err != nil || s != "a:1:bar\n" {
+	if s, err := s.execute(t.Context(), root, "grep", `{"path":".","pattern":"bar"}`, yes); err != nil || s != "a:1:bar\n" {
 		t.Fatal(s, err)
 	}
-	if _, err := execute(t.Context(), root, "run_shell", `{"command":"touch bad"}`, func(string) bool { return false }); !errors.Is(err, errDenied) {
+	if _, err := s.execute(t.Context(), root, "run_shell", `{"command":"touch bad"}`, func(string) bool { return false }); !errors.Is(err, errDenied) {
 		t.Fatal(err)
 	}
 	if _, err := root.Stat("bad"); !errors.Is(err, os.ErrNotExist) {
