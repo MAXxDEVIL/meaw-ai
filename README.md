@@ -127,4 +127,4 @@ Linux and macOS commands use `/bin/sh`. Windows uses Windows PowerShell without 
 
 Run `go test -race ./...`, `go vet ./...` and `golangci-lint run` on Linux. Validate packaging with `goreleaser check`. From a clean output directory, run `goreleaser release --snapshot` to build all six archives and `dist/checksums.txt` locally without publishing.
 
-GitHub Actions tests pull requests, pushes to `main`, and version tags on Linux, macOS and Windows. Pushing a `vMAJOR.MINOR.PATCH` tag creates a draft GitHub release after tests pass. Review its assets and checksums before publishing.
+GitHub Actions tests pull requests, pushes to `main`, and version tags on Linux, macOS and Windows. Pushing a `vMAJOR.MINOR.PATCH` tag publishes a GitHub release after tests pass. Each installer checks the archive SHA-256 against `checksums.txt` before installing.
