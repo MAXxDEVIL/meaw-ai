@@ -3,6 +3,28 @@ A terminal-first AI coding agent that helps you understand codebases, plan and i
 
 ## Install
 
+These commands download and run the installer from the latest published [GitHub release](https://github.com/MAXxDEVIL/meaw-ai/releases). They require a release containing both installers. No Go installation or administrator access is needed.
+
+**Linux and macOS**
+
+```sh
+curl -fsSL https://github.com/MAXxDEVIL/meaw-ai/releases/latest/download/install.sh | sh
+```
+
+The installer writes `~/.local/bin/meaw`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and restart your shell.
+
+**Windows PowerShell**
+
+```powershell
+irm https://github.com/MAXxDEVIL/meaw-ai/releases/latest/download/install.ps1 | iex
+```
+
+The installer adds `%LOCALAPPDATA%\Programs\meaw` to your user PATH. Run `meaw --version` to verify installation.
+
+Both scripts check the archive's SHA-256 before installing or replacing the binary. The commands execute remote code. To inspect it first, download the script from the release page and review it before running `sh ./install.sh` or `.\install.ps1`. You can also install the archive manually below.
+
+### Build from source
+
 From a checkout with Go 1.27.5 or newer, run:
 
 ```sh

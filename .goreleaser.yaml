@@ -21,3 +21,6 @@ snapshot:
   version_template: "{{ .Version }}-snapshot-{{ .ShortCommit }}"
 release:
   draft: true
+  extra_files:
+    - glob: scripts/install.sh
+    - glob: scripts/install.ps1
