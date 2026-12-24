@@ -1,11 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -76,24 +78,104 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("unknown default profile %q", c.Default)
 	}
 	for name, p := range c.Profiles {
-		switch p.Provider {
-		case "", "openai", "gemini", "anthropic":
-		default:
-			return c, fmt.Errorf("invalid provider for %q", name)
+		if err := validate(name, &p); err != nil {
+			return c, err
 		}
-		u, err := url.Parse(p.BaseURL)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return c, fmt.Errorf("invalid base_url for %q", name)
-		}
-		local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
-		if u.Scheme != "https" && (!local || u.Scheme != "http") {
-			return c, fmt.Errorf("%q requires HTTPS", name)
-		}
-		if !local && p.Model == "" {
-			return c, fmt.Errorf("missing model for %q", name)
-		}
-		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
 		c.Profiles[name] = p
 	}
 	return c, nil
+}
+
+func validate(name string, p *Profile) error {
+	switch p.Provider {
+	case "", "openai", "gemini", "anthropic":
+	default:
+		return fmt.Errorf("invalid provider for %q", name)
+	}
+	u, err := url.Parse(p.BaseURL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid base_url for %q", name)
+	}
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	if u.Scheme != "https" && (!local || u.Scheme != "http") {
+		return fmt.Errorf("%q requires HTTPS", name)
+	}
+	if !local && p.Model == "" {
+		return fmt.Errorf("missing model for %q", name)
+	}
+	p.BaseURL = strings.TrimRight(p.BaseURL, "/")
+	return nil
+}
+
+// LocalProfiles excludes user overrides so discovery never probes a remote URL.
+func (c Config) LocalProfiles() map[string]Profile {
+	out := make(map[string]Profile)
+	for name, preset := range presets() {
+		p := c.Profiles[name]
+		if preset.KeyEnv == "" && p.BaseURL == preset.BaseURL && p.KeyEnv == "" {
+			out[name] = preset
+		}
+	}
+	return out
+}
+
+func (c Config) Endpoint(name, endpoint, model string, keyed bool) (Profile, string, error) {
+	if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`).MatchString(name) || name == "env" {
+		return Profile{}, "", errors.New("use a lowercase profile name starting with a letter (letters, digits and underscores)")
+	}
+	if _, exists := c.Profiles[name]; exists {
+		return Profile{}, "", errors.New("profile already exists")
+	}
+	p := Profile{BaseURL: endpoint, Model: model, Provider: "openai"}
+	if keyed {
+		p.KeyEnv = "MEAW_ENDPOINT_" + strings.ToUpper(name) + "_KEY"
+	}
+	if err := validate(name, &p); err != nil {
+		return Profile{}, "", err
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "\n[profiles.%s]\n", name)
+	err := toml.NewEncoder(&b).Encode(p)
+	return p, b.String(), err
+}
+
+func AppendProfile(text string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".meaw")
+	path := filepath.Join(dir, "config.toml")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errors.New("config.toml is a link or special file; edit it manually")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var check Config
+	if _, err := toml.Decode(string(old)+text, &check); err != nil {
+		return errors.New("cannot append profile to current config.toml; check for conflicts")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "config-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = f.WriteString(string(old) + text)
+	if closeErr := f.Close(); err != nil {
+		return err
+	} else if closeErr != nil {
+		return closeErr
+	}
+	current, err := os.ReadFile(path)
+	if (err != nil && !errors.Is(err, os.ErrNotExist)) || !bytes.Equal(current, old) {
+		return errors.New("config.toml changed during save")
+	}
+	return os.Rename(f.Name(), path)
 }

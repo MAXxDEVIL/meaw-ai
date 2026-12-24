@@ -43,6 +43,10 @@ type Model struct {
 	pickingModel          bool
 	override              string
 	login                 *signIn
+	connectTitle          string
+	confirm               func(*Model)
+	scan                  context.Context
+	stopScan              context.CancelFunc
 }
 
 func New(cfg config.Config) Model {
@@ -96,6 +100,10 @@ func (m *Model) submit() tea.Cmd {
 	case prompt == "/help":
 		m.help = true
 		return nil
+	case prompt == "/status":
+		return m.connect([]string{"list"})
+	case strings.Fields(prompt)[0] == "/connect":
+		return m.connect(strings.Fields(prompt)[1:])
 	case prompt == "/config":
 		p := m.profile()
 		model := p.Model
@@ -175,6 +183,15 @@ func (m *Model) submit() tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case scanResult:
+		if m.scan == msg.ctx {
+			m.scan, m.stopScan, m.connectTitle = nil, nil, ""
+			m.choices = msg.choices
+			m.pickingModel = len(m.choices) > 0
+			if !m.pickingModel {
+				m.chat += "\nNo models found on local presets (11434, 1234, 8080). Check that a model is loaded."
+			}
+		}
 	case linkUpdate:
 		if m.login == nil {
 			return m, nil
@@ -243,7 +260,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.buf.discard && !m.buf.searching {
 				m.buf.insert(msg.Content)
 			}
-		} else if m.events == nil && !m.help && len(m.choices) == 0 && !m.viewDiff {
+		} else if m.events == nil && !m.help && len(m.choices) == 0 && !m.viewDiff && m.confirm == nil {
 			m.input, _ = m.input.Update(msg)
 		}
 	case tea.KeyPressMsg:
@@ -262,6 +279,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "down":
 				m.choice = min(len(m.choices)-1, m.choice+1)
 			case "esc":
+				if m.stopScan != nil {
+					m.stopScan()
+					m.scan, m.stopScan = nil, nil
+				}
+				m.connectTitle = ""
 				m.choices = nil
 				m.pickingModel = false
 			case "e":
@@ -273,6 +295,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.choices = nil
 				}
 			case "enter":
+				if m.connectTitle != "" {
+					if m.scan != nil {
+						return m, nil
+					}
+					args := strings.Fields(m.choices[m.choice].path)
+					m.choices, m.connectTitle = nil, ""
+					cmd := m.connect(args)
+					return m, cmd
+				}
 				if m.pickingModel {
 					m.selectModel(m.choices[m.choice].path)
 					m.pickingModel = false
@@ -334,7 +365,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-8)
-			if m.pending.Approval != nil || m.pending.Plan != nil || m.viewDiff {
+			if m.pending.Approval != nil || m.pending.Plan != nil || m.viewDiff || m.confirm != nil {
 				if key == "pgup" {
 					m.scroll = max(0, m.scroll-step)
 				} else {
@@ -350,6 +381,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = min(m.chatMax(), m.scroll+step)
 			} else {
 				m.scroll = max(0, m.scroll-step)
+			}
+			return m, nil
+		}
+		if m.confirm != nil {
+			yes := key == "y" && m.width >= 32 && m.height >= 9 && m.scroll == m.reviewMax()
+			if yes || key == "n" || key == "esc" {
+				apply := m.confirm
+				m.confirm, m.pending, m.scroll = nil, agent.Event{}, 0
+				if yes {
+					apply(&m)
+				}
 			}
 			return m, nil
 		}
@@ -496,6 +538,9 @@ func (m Model) render() string {
 		content, hint := m.loginView()
 		body = pane(m.width, "Sign in", content, true)
 		footer = hint
+	case m.connectTitle != "":
+		body = pane(m.width, m.connectTitle, m.picker(), true)
+		footer = "↑↓ select · Enter open · Esc cancel"
 	case m.pickingModel:
 		body = pane(m.width, "Models", m.picker(), true)
 		footer = "↑↓ select · Enter use · e model ID · Esc back"
@@ -509,11 +554,14 @@ func (m Model) render() string {
 	case len(m.choices) > 0:
 		body = pane(m.width, "Saved sessions", m.picker(), true)
 		footer = "↑↓ select  Enter open  Esc back"
-	case m.pending.Plan != nil || m.pending.Approval != nil || m.viewDiff:
+	case m.pending.Plan != nil || m.pending.Approval != nil || m.viewDiff || m.confirm != nil:
 		rows := m.reviewRows()
 		start := min(m.scroll, m.reviewMax())
 		name := "Approval"
 		footer = "  y approve once   n deny"
+		if m.confirm != nil {
+			footer = "y confirm · n/Esc cancel"
+		}
 		if m.pending.Command != "" {
 			footer = "y once n deny s session ! always"
 		}
@@ -541,7 +589,7 @@ func (m Model) render() string {
 		}
 		body = pane(m.width, name, strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
 	case m.help:
-		help := lines("Ctrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/model /plan /undo /quit\n/login /link /logout PROFILE\n/config  /sessions  /diff", m.width)
+		help := lines("/connect  /status  /model\nCtrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/plan /undo /quit\n/login /link /logout PROFILE\n/config  /sessions  /diff", m.width)
 		body = pane(m.width, "Shortcuts", strings.Join(help[:min(len(help), m.height-7)], "\n"), true)
 		footer = "  PgUp/PgDn scroll · F1 help"
 	case m.width >= 64:

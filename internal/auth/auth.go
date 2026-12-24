@@ -29,6 +29,31 @@ type credential struct {
 
 func account(p config.Profile) string { return p.BaseURL + "|" + p.KeyEnv }
 
+// Source reports stored credentials without refreshing tokens or contacting providers.
+func Source(p config.Profile) string {
+	if p.KeyEnv == "" {
+		return "no key"
+	}
+	if os.Getenv(p.KeyEnv) != "" {
+		return "env " + p.KeyEnv
+	}
+	value, err := keyring.Get(service, account(p))
+	if errors.Is(err, keyring.ErrNotFound) {
+		return "unset"
+	}
+	var c credential
+	if err != nil || json.Unmarshal([]byte(value), &c) != nil {
+		return "keyring unavailable"
+	}
+	if c.Token != nil {
+		return "linked"
+	}
+	if c.Key != "" {
+		return "keyring"
+	}
+	return "unset"
+}
+
 func store(p config.Profile, c credential) error {
 	data, err := json.Marshal(c)
 	if err != nil || keyring.Set(service, account(p), string(data)) != nil {

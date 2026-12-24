@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MAXxDEVIL/meaw-ai/internal/auth"
 	"github.com/MAXxDEVIL/meaw-ai/internal/config"
@@ -77,22 +78,38 @@ func (c Client) request(ctx context.Context, method, path string, data []byte) (
 	return resp.Body, nil
 }
 
+func (c Client) ListModels(ctx context.Context) ([]string, error) {
+	body, err := c.request(ctx, "GET", "/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+	var models struct{ Data []struct{ ID string } }
+	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&models); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, m := range models.Data {
+		if m.ID != "" && strings.IndexFunc(m.ID, unicode.IsSpace) == -1 && strings.IndexFunc(m.ID, unicode.IsControl) == -1 {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("no local model found; configure /model")
+	}
+	return ids, nil
+}
+
 func (c *Client) Stream(ctx context.Context, messages []Message, tools []any, emit func(string)) (Message, int, error) {
 	if c.Profile.Provider == "anthropic" || c.Profile.Provider == "gemini" {
 		return c.native(ctx, messages, tools, emit)
 	}
 	if c.Profile.Model == "" {
-		body, err := c.request(ctx, "GET", "/models", nil)
+		ids, err := c.ListModels(ctx)
 		if err != nil {
 			return Message{}, 0, err
 		}
-		var models struct{ Data []struct{ ID string } }
-		err = json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&models)
-		_ = body.Close()
-		if err != nil || len(models.Data) == 0 || models.Data[0].ID == "" {
-			return Message{}, 0, errors.New("no local model found; configure /model")
-		}
-		c.Profile.Model = models.Data[0].ID
+		c.Profile.Model = ids[0]
 	}
 	data, err := json.Marshal(map[string]any{"model": c.Profile.Model, "messages": messages, "tools": tools, "stream": true, "stream_options": map[string]bool{"include_usage": true}})
 	if err != nil {

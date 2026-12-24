@@ -10,6 +10,21 @@ import (
 	"github.com/MAXxDEVIL/meaw-ai/internal/config"
 )
 
+func TestListModels(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected discovery request")
+		}
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"first"},{"id":"\u001b[31m"},{"id":"second"}]}`)
+	}))
+	defer server.Close()
+	c := Client{Profile: config.Profile{BaseURL: server.URL + "/v1"}}
+	ids, err := c.ListModels(t.Context())
+	if err != nil || strings.Join(ids, ",") != "first,second" {
+		t.Fatal(ids, err)
+	}
+}
+
 func TestStreaming(t *testing.T) {
 	t.Setenv("TEST_TOKEN", "test")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

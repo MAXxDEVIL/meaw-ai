@@ -71,6 +71,19 @@ Use `/model` to list profiles, `/model NAME` to start a fresh chat, `/config` to
 
 ## Providers and accounts
 
+Type `/connect` to choose a connection method. Use ↑/↓ and Enter to select, or Esc to cancel. The Status row shows the active profile. Open it for the full list.
+
+| Command | What it does |
+| --- | --- |
+| `/status` or `/connect list` | Show the active profile (`*`), model, credential source and endpoint. This checks local settings without testing credentials online. |
+| `/connect key [PROFILE]` | Choose a profile or open its masked API key prompt. Never put a key in the command. |
+| `/connect link [PROFILE]` | Sign in through a browser with Gemini or OpenRouter. OpenRouter issues a key, shown as `keyring`. |
+| `/connect remove [PROFILE]` | Confirm removal of a saved credential. Environment variables and provider-side access remain unchanged. |
+| `/connect endpoint [NAME] URL [MODEL] [--key]` | Review a new OpenAI-compatible profile. Press `y` to save it to `~/.meaw/config.toml`. Add `--key` to open the masked prompt after saving. |
+| `/connect scan` | Check the three unmodified local presets in parallel for one second. Select a model to start a fresh chat without changing the saved default. |
+
+For example, `/connect endpoint demo http://127.0.0.1:8000/v1` creates a local profile. Start a chat with `/model demo`. Remote endpoints require HTTPS and a model ID, for example `/connect endpoint proxy https://example.org/v1 my-model --key`. For this example, `MEAW_ENDPOINT_PROXY_KEY` overrides the saved key. Omit the name to use `custom`. Choose a unique lowercase name starting with a letter, using letters, digits and underscores.
+
 Open `/model`, select with the arrows, and press Enter to start a new chat. Press `e` to specify a different model ID, or enter `/model openai gpt-4.1-mini`. Availability, quotas, and pricing depend on your account. Check the selected endpoint before sending private code.
 
 | Profile | Credential |
