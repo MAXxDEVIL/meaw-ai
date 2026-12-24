@@ -3,12 +3,15 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/MAXxDEVIL/meaw-ai/internal/agent"
@@ -17,53 +20,72 @@ import (
 )
 
 type Model struct {
-	width, height         int
-	plan, help            bool
-	quitUntil             time.Time
-	cfg                   config.Config
-	input                 textinput.Model
-	chat                  string
-	history               []llm.Message
-	events                <-chan agent.Event
-	cancel                context.CancelFunc
-	pending               agent.Event
-	remember              string
-	scroll, tokens, frame int
-	session               *agent.Session
-	planning, editing     bool
-	tasks                 []string
-	done                  map[int]bool
-	selected, planScroll  int
-	buf                   *buffer
-	log                   journal
-	choices               []choice
-	diffs                 []string
-	choice                int
-	viewDiff              bool
-	pickingModel          bool
-	override              string
-	login                 *signIn
-	connectTitle          string
-	confirm               func(*Model)
-	scan                  context.Context
-	stopScan              context.CancelFunc
+	loading     context.Context
+	stopLoading context.CancelFunc
+	conversation
+	tabs                 []conversation
+	active               int
+	menu, query          string
+	completion           int
+	hideSuggestions      bool
+	width, height        int
+	plan, help           bool
+	quitUntil            time.Time
+	cfg                  config.Config
+	input                textarea.Model
+	workspaceName        string
+	events               <-chan agent.Event
+	cancel               context.CancelFunc
+	pending              agent.Event
+	remember             string
+	scroll               int
+	cat                  cat
+	happyUntil           time.Time
+	editing              bool
+	selected, planScroll int
+	buf                  *buffer
+	choices              []choice
+	choice               int
+	viewDiff             bool
+	pickingModel         bool
+	login                *signIn
+	connectTitle         string
+	confirm              func(*Model)
+	scan                 context.Context
+	stopScan             context.CancelFunc
 }
 
 func New(cfg config.Config) Model {
-	in := textinput.New()
-	in.Placeholder = "Ask meaw or /help"
+	theme := config.DefaultTheme()
+	maps.Copy(theme, cfg.Theme)
+	cfg.Theme = theme
+	dir, _ := os.Getwd()
+	in := textarea.New()
+	in.ShowLineNumbers = false
+	in.Prompt = "› "
+	in.MaxContentHeight = 8192
+	in.DynamicHeight = true
+	in.MaxHeight = 5
+	in.MaxWidth = 0
+	in.SetHeight(1)
+	styles := textarea.DefaultDarkStyles()
+	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(lipgloss.Color(theme["secondary"]))
+	styles.Focused.CursorLine = lipgloss.NewStyle()
+	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(theme["muted"]))
+	in.SetStyles(styles)
+	in.Placeholder = "Ask Meaw · / commands"
 	in.CharLimit = 8192
 	in.SetVirtualCursor(true)
 	in.Focus()
-	return Model{cfg: cfg, input: in, session: &agent.Session{}}
+	return Model{cfg: cfg, input: in, workspaceName: filepath.Base(dir), conversation: conversation{session: &agent.Session{}}}
 }
 
 func (Model) Init() tea.Cmd { return nil }
 
-type pulse struct{}
+type pulse struct{ events <-chan agent.Event }
 
-func tick() tea.Cmd {
-	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return pulse{} })
+func tick(events <-chan agent.Event) tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return pulse{events} })
 }
 
 type end struct{}
@@ -90,6 +112,8 @@ func safe(s string) string {
 func (m *Model) submit() tea.Cmd {
 	prompt := strings.TrimSpace(m.input.Value())
 	m.input.Reset()
+	m.hideSuggestions = false
+	m.completion = 0
 	m.scroll = 0
 	m.plan = false
 	switch {
@@ -97,6 +121,24 @@ func (m *Model) submit() tea.Cmd {
 		return nil
 	case prompt == "/quit":
 		return tea.Quit
+	case prompt == "/commands":
+		m.openMenu("Commands")
+		return nil
+	case prompt == "/agent":
+		m.openMenu("Agents")
+		return nil
+	case prompt == "/new":
+		m.newTab()
+		return nil
+	case prompt == "/next":
+		m.switchTab((m.active + 1) % m.tabCount())
+		return nil
+	case prompt == "/close":
+		m.closeTab()
+		return nil
+	case prompt == "/tools":
+		m.openMenu("Tools")
+		return nil
 	case prompt == "/help":
 		m.help = true
 		return nil
@@ -111,6 +153,7 @@ func (m *Model) submit() tea.Cmd {
 			model = "auto"
 		}
 		m.chat += fmt.Sprintf("\n~/.meaw/config.toml\nProfile: %s\nModel: %s\nEndpoint: %s", m.cfg.Default, model, p.BaseURL)
+		m.chat += "\nUsage" + m.usage()
 		if p.KeyEnv != "" {
 			m.chat += "\nKey variable: " + p.KeyEnv
 		}
@@ -119,8 +162,7 @@ func (m *Model) submit() tea.Cmd {
 		m.open(strings.TrimSpace(strings.TrimPrefix(prompt, "/open")))
 		return nil
 	case prompt == "/resume" || prompt == "/sessions":
-		m.sessions()
-		return nil
+		return m.readSessions("")
 	case prompt == "/diff":
 		if len(m.diffs) == 0 {
 			m.chat += "\nNo reviewed diffs."
@@ -173,16 +215,30 @@ func (m *Model) submit() tea.Cmd {
 	m.cancel = cancel
 	events := make(chan agent.Event, 16)
 	m.events = events
+	m.cat = cat{activity: agent.Thinking, blink: 9, twitch: 5}
+	m.happyUntil = time.Time{}
 	if m.planning {
 		m.tasks = nil
 		m.planScroll = 0
 	}
 	go m.session.Run(ctx, &llm.Client{Profile: m.profile()}, m.history, prompt, m.planning, events)
-	return tea.Batch(next(events), tick())
+	return tea.Batch(next(events), tick(events))
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case sessionResult:
+		if m.loading == msg.ctx {
+			m.loading, m.stopLoading = nil, nil
+			m.choices, m.choice = msg.choices, 0
+			m.chat += msg.message
+			if msg.loaded.session != nil {
+				m.park()
+				m.tabs = append(m.tabs, msg.loaded)
+				m.activate(len(m.tabs) - 1)
+			}
+		}
+		return m, nil
 	case scanResult:
 		if m.scan == msg.ctx {
 			m.scan, m.stopScan, m.connectTitle = nil, nil, ""
@@ -208,6 +264,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.login = nil
 	case agent.Event:
+		if msg.Activity != 0 {
+			m.cat.activity = msg.Activity
+		}
 		if msg.Plan != nil {
 			m.tasks = slices.Clone(msg.Tasks)
 			m.done = make(map[int]bool)
@@ -223,6 +282,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.chat += msg.Text
 			m.tokens += msg.Tokens
+			if msg.Activity == agent.Thinking || msg.InputTokens > 0 || msg.Tokens > 0 {
+				m.lastUsage = msg.InputTokens
+			}
 			if msg.History != nil {
 				m.history = msg.History
 			}
@@ -243,15 +305,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pending = agent.Event{}
 		m.scroll = 0
 		m.record()
-	case pulse:
-		if m.events != nil {
-			m.frame++
-			return m, tick()
+		if m.cat.activity == agent.Finished {
+			m.happyUntil = time.Now().Add(1500 * time.Millisecond)
+			return m, tea.Tick(1500*time.Millisecond, func(t time.Time) tea.Msg { return t })
 		}
+	case pulse:
+		if m.events != nil && msg.events == m.events {
+			if m.showCat() {
+				m.cat.advance()
+			}
+			return m, tick(m.events)
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.input.SetWidth(max(1, m.width-5))
+		m.input.MaxHeight = min(5, max(1, m.height-8))
+		m.input.SetWidth(max(3, m.width-2))
+		m.scroll = 0
+		m.remember = ""
 	case tea.PasteMsg:
+		if m.loading != nil {
+			return m, nil
+		}
+		if m.menu != "" {
+			return m, nil
+		}
 		if m.login != nil {
 			if m.login.cancel == nil {
 				m.login.secret = append(m.login.secret, []rune(strings.TrimSpace(msg.Content))...)
@@ -264,6 +342,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input, _ = m.input.Update(msg)
 		}
 	case tea.KeyPressMsg:
+		if m.loading != nil {
+			if msg.String() == "esc" || msg.String() == "ctrl+c" {
+				m.stopLoading()
+				m.loading, m.stopLoading = nil, nil
+			}
+			return m, nil
+		}
+		if m.menu != "" {
+			m.menuKey(msg)
+			return m, nil
+		}
 		if m.login != nil {
 			m.loginKey(msg)
 			return m, nil
@@ -307,8 +396,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.pickingModel {
 					m.selectModel(m.choices[m.choice].path)
 					m.pickingModel = false
-				} else if err := m.resume(m.choices[m.choice].path); err != nil {
-					m.chat += "\nResume: " + err.Error()
+				} else {
+					cmd := m.readSessions(m.choices[m.choice].path)
+					return m, cmd
 				}
 				m.choices = nil
 			}
@@ -365,7 +455,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "pgup" || key == "pgdown" {
 			step := max(1, m.height-8)
-			if m.pending.Approval != nil || m.pending.Plan != nil || m.viewDiff || m.confirm != nil {
+			if m.help {
+				if key == "pgup" {
+					m.scroll = max(0, m.scroll-step)
+				} else {
+					m.scroll = min(max(0, len(m.helpRows())-(m.height-7)), m.scroll+step)
+				}
+			} else if m.pending.Approval != nil || m.pending.Plan != nil || m.viewDiff || m.confirm != nil {
 				if key == "pgup" {
 					m.scroll = max(0, m.scroll-step)
 				} else {
@@ -431,7 +527,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.composing() && m.navigation(key) {
+			return m, nil
+		}
 		switch key {
+		case "alt+enter", "shift+enter", "ctrl+j":
+			if m.events == nil && !m.help {
+				m.input.InsertString("\n")
+			}
 		case "ctrl+b":
 			if m.events == nil && !m.help {
 				m.input.SetValue("/open ")
@@ -445,6 +548,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "f1":
 			m.help = !m.help
+			m.scroll = 0
 		case "esc":
 			m.help = false
 		case "ctrl+p":
@@ -467,7 +571,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	default:
-		if m.events == nil && m.login == nil && !m.help && m.buf == nil && len(m.choices) == 0 && !m.viewDiff {
+		if m.composing() || m.editing {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
 			return m, cmd
@@ -485,7 +589,41 @@ func (m Model) chatWidth() int {
 func lines(text string, width int) []string {
 	return strings.Split(lipgloss.Wrap(safe(text), max(1, width-4), ""), "\n")
 }
-func (m Model) chatMax() int   { return max(0, len(lines(m.chat, m.chatWidth()))-max(1, m.height-7)) }
+func (m Model) composing() bool {
+	return m.loading == nil && m.menu == "" && m.events == nil && !m.help && !m.viewDiff && m.confirm == nil && m.login == nil && m.buf == nil && len(m.choices) == 0 && m.pending.Approval == nil && m.pending.Plan == nil
+}
+func (m Model) extraRows() int {
+	if m.composing() {
+		return min(max(0, m.height-9), max(0, m.input.Height()-1))
+	}
+	return 0
+}
+func (m Model) welcome() string {
+	width := m.chatWidth() - 4
+	h := m.height - 7 - m.extraRows()
+	brand := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(m.cfg.Theme["secondary"]))
+	if h < 5 {
+		return brand.Render(`=^.^=  meaw`) + "\n/ commands · F1 help"
+	}
+	logo := "  /\\_/\\    _ __ ___   ___  __ ___      __\n ( o.o )  | '_ ` _ \\ / _ \\/ _` \\ \\ /\\ / /\n  > ^ <   | | | | | |  __/ (_| |\\ V  V /\n          |_| |_| |_|\\___|\\__,_| \\_/\\_/"
+	if width < 43 || h < 8 {
+		logo = " /\\_/\\\n( o.o )  meaw\n > ^ <"
+	}
+	label := lipgloss.NewStyle().MaxWidth(width).MaxHeight(1).Render(safe(m.workspaceName + " · " + m.cfg.Default))
+	greeting := brand.Render(logo) + "\n" + label + "\n/ commands · F1 help"
+	if h >= 10 {
+		greeting += "\n\nF2 commands   F3 agent\nF5 models     F7 new chat"
+	}
+	return greeting
+}
+func (m Model) chatMax() int {
+	rows := len(lines(m.chat, m.chatWidth()))
+	if m.showCat() && m.height >= 14 && rows > m.height-11 {
+		// Scrolling collapses the cat into the footer, revealing the hidden rows.
+		return max(1, rows-(m.height-7))
+	}
+	return max(0, rows-max(1, m.height-7-m.extraRows()))
+}
 func (m Model) reviewMax() int { return max(0, len(m.reviewRows())-max(1, m.height-7)) }
 
 func (m Model) View() tea.View {
@@ -499,41 +637,88 @@ func (m Model) render() string {
 		return lipgloss.NewStyle().MaxWidth(max(1, m.width)).MaxHeight(max(1, m.height)).
 			Render("Resize to 32x9 or larger. Ctrl+C twice exits.")
 	}
-	accent := lipgloss.Color("#53DCC2")
+	theme := m.cfg.Theme
+	accent := lipgloss.Color(theme["primary"])
 	title := lipgloss.NewStyle().Bold(true).Foreground(accent)
-	mode := "Chat"
+	mode := "Build"
 	if m.planning {
 		mode = "Plan"
 	}
 	if m.planning && m.events != nil && len(m.tasks) > 0 && m.pending.Plan == nil {
 		mode = "Implement"
 	}
-	header := title.Render("  meaw") + fmt.Sprintf("  %s  %s  %d tokens", mode, safe(m.cfg.Default), m.tokens)
-	footer := m.input.View()
+	profile := safe(m.cfg.Default)
+	if model := safe(m.profile().Model); model != "" && m.width >= 80 {
+		profile += " / " + model
+	}
+	usage := m.usage()
+	left := title.Render(" meaw") + " " + m.tabLabel() + mode + " · "
+	if room := m.width - lipgloss.Width(left) - lipgloss.Width(usage); room > 6 {
+		profile = lipgloss.NewStyle().MaxWidth(room).MaxHeight(1).Render(profile)
+	}
+	header := left + profile + usage
+	if matches := m.suggestions(); len(matches) > 0 {
+		header = title.Render(" "+matches[m.completion%len(matches)].label) + " · ↑↓ Right complete"
+	}
+	if time.Now().Before(m.happyUntil) {
+		header = title.Render("  (^‿^)") + header
+	}
+	fullCat := m.showCat() && m.height >= 14 && m.scroll == 0 && !m.help && (m.width >= 64 || !m.plan)
+	footer := ""
+	if m.composing() {
+		footer = m.input.View()
+	}
 	if m.events != nil {
-		footer = fmt.Sprintf("  %c Working   Esc cancel", "|/-\\"[m.frame%4])
+		footer = "  Writing · Esc cancel"
+		if fullCat {
+			footer = "  Esc cancel"
+		} else if m.showCat() {
+			footer = title.Render(m.cat.draw(true)) + " Esc stop"
+		}
 	}
 	if time.Now().Before(m.quitUntil) {
 		footer = "  Press Ctrl+C again to quit"
 	}
 	pane := func(width int, name, text string, active bool) string {
-		border := lipgloss.Color("#727889")
+		border := lipgloss.Color(theme["muted"])
 		if active {
 			border = accent
 			name = title.Render("> " + name)
 		}
 		return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).
-			Padding(0, 1).Width(width).Height(m.height - 2).Render(name + "\n\n" + text)
+			Foreground(lipgloss.Color(theme["text"])).Background(lipgloss.Color(theme["surface"])).
+			Padding(0, 1).Width(width).Height(m.height - 2 - m.extraRows()).MaxHeight(m.height - 2 - m.extraRows()).Render(name + "\n\n" + text)
 	}
-	chat := "Ctrl+P plan · F1 help"
-	if m.chat != "" {
-		rows := lines(m.chat, m.chatWidth())
-		end := len(rows) - min(m.scroll, m.chatMax())
-		chat = strings.Join(rows[max(0, end-(m.height-7)):end], "\n")
+	var chat string
+	if m.chat == "" {
+		chat = m.welcome()
+	} else {
+		available := m.height - 7 - m.extraRows()
+		if fullCat {
+			available -= 4
+		}
+		chat = strings.Join(m.transcript(available), "\n")
+	}
+	if fullCat {
+		chat += "\n\n" + title.Render(m.cat.draw(false))
 	}
 	plan := m.planView()
 	var body string
 	switch {
+	case m.loading != nil:
+		body = pane(m.width, "Sessions", "Reading workspace journals…", true)
+		footer = "Esc cancel"
+	case m.menu != "" && !m.viewDiff:
+		content := m.picker()
+		if len(m.choices) == 0 {
+			content = "No matches."
+			if m.menu == "Tools" {
+				content = "No completed tool calls."
+			}
+		}
+		query := lipgloss.NewStyle().MaxWidth(m.width - 16).MaxHeight(1).Render(safe(m.query))
+		body = pane(m.width, m.menu+" "+query, content, true)
+		footer = "↑↓ choose · Enter · Esc back"
 	case m.login != nil:
 		content, hint := m.loginView()
 		body = pane(m.width, "Sign in", content, true)
@@ -551,7 +736,7 @@ func (m Model) render() string {
 			body = lipgloss.JoinHorizontal(lipgloss.Top, pane(m.chatWidth(), "Chat", chat, false), body)
 		}
 		footer = hint
-	case len(m.choices) > 0:
+	case len(m.choices) > 0 && !m.viewDiff:
 		body = pane(m.width, "Saved sessions", m.picker(), true)
 		footer = "↑↓ select  Enter open  Esc back"
 	case m.pending.Plan != nil || m.pending.Approval != nil || m.viewDiff || m.confirm != nil:
@@ -586,11 +771,16 @@ func (m Model) render() string {
 		if m.viewDiff {
 			name = "Diff history"
 			footer = "PgUp/PgDn scroll · Esc close"
+			if m.menu == "Tools" {
+				name = "Tool details"
+				footer = "PgUp/PgDn · Esc collapse"
+			}
 		}
 		body = pane(m.width, name, strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n"), true)
 	case m.help:
-		help := lines("/connect  /status  /model\nCtrl+P plan · Tab pane\nCtrl+B open · Ctrl+O diffs\n/open PATH  /resume  /export\n/plan /undo /quit\n/login /link /logout PROFILE\n/config  /sessions  /diff", m.width)
-		body = pane(m.width, "Shortcuts", strings.Join(help[:min(len(help), m.height-7)], "\n"), true)
+		help := m.helpRows()
+		start := min(m.scroll, max(0, len(help)-(m.height-7)))
+		body = pane(m.width, "Shortcuts", strings.Join(help[start:min(len(help), start+m.height-7)], "\n"), true)
 		footer = "  PgUp/PgDn scroll · F1 help"
 	case m.width >= 64:
 		left := m.width * 3 / 5
@@ -601,6 +791,6 @@ func (m Model) render() string {
 	default:
 		body = pane(m.width, "Chat", chat, true)
 	}
-	row := lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(1)
-	return row.Render(header) + "\n" + body + "\n" + row.Render(footer)
+	row := lipgloss.NewStyle().Background(lipgloss.Color(theme["background"])).Foreground(lipgloss.Color(theme["text"])).Width(m.width).MaxWidth(m.width).MaxHeight(1)
+	return row.Render(header) + "\n" + body + "\n" + row.Height(1+m.extraRows()).MaxHeight(1+m.extraRows()).Render(footer)
 }

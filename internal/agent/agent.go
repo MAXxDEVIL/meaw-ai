@@ -16,16 +16,27 @@ type Provider interface {
 	Stream(context.Context, []llm.Message, []any, func(string)) (llm.Message, int, error)
 }
 
+type Activity int
+
+const (
+	Thinking Activity = iota + 1
+	Writing
+	Working
+	Finished
+)
+
 type Event struct {
-	Text      string
-	Tokens    int
-	Approval  chan bool
-	History   []llm.Message
-	Diff      bool
-	Command   string
-	Plan      chan []string
-	Tasks     []string
-	Completed int
+	Activity    Activity
+	Text        string
+	Tokens      int
+	InputTokens int
+	Approval    chan bool
+	History     []llm.Message
+	Diff        bool
+	Command     string
+	Plan        chan []string
+	Tasks       []string
+	Completed   int
 }
 
 func (s *Session) Run(ctx context.Context, provider Provider, history []llm.Message, prompt string, planning bool, events chan<- Event) {
@@ -71,18 +82,23 @@ func (s *Session) Run(ctx context.Context, provider Provider, history []llm.Mess
 		if ctx.Err() != nil {
 			return
 		}
-		answer, tokens, err := provider.Stream(ctx, history, tools, text)
+		send(Event{Activity: Thinking})
+		answer, tokens, err := provider.Stream(ctx, history, tools, func(chunk string) {
+			if chunk != "" {
+				send(Event{Activity: Writing, Text: chunk})
+			}
+		})
 		if err != nil {
 			text("\nError: " + err.Error())
 			return
 		}
-		send(Event{Tokens: tokens})
+		send(Event{Tokens: tokens, InputTokens: answer.InputTokens})
 		history = append(history, answer)
 		if len(answer.Calls) == 0 {
 			if planning {
 				text("\nNo plan submitted. No changes made.")
 			}
-			send(Event{History: history})
+			send(Event{History: history, Activity: Finished})
 			return
 		}
 		for _, call := range answer.Calls {
@@ -90,7 +106,7 @@ func (s *Session) Run(ctx context.Context, provider Provider, history []llm.Mess
 				return
 			}
 			fn := call.Function
-			text("\n• " + fn.Name + " ")
+			send(Event{Activity: Working, Text: "\n• " + fn.Name + " "})
 			var result string
 			var err error
 			switch {

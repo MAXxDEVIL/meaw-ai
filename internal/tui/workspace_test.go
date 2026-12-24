@@ -94,11 +94,11 @@ func TestSessionRoundTrip(t *testing.T) {
 		t.Fatal(info, err)
 	}
 	next := New(m.cfg)
-	next.sessions()
+	next.sessions(t.Context())
 	if len(next.choices) != 1 || !strings.Contains(next.choices[0].label, "hello") {
 		t.Fatal(next.choices)
 	}
-	if err := next.resume(next.choices[0].path); err != nil {
+	if err := next.resume(t.Context(), next.choices[0].path); err != nil {
 		t.Fatal(err)
 	}
 	if next.chat != m.chat || len(next.history) != 3 || next.tokens != 33 || !next.done[1] || len(next.diffs) != 1 {
@@ -118,11 +118,11 @@ func TestSessionRoundTrip(t *testing.T) {
 		t.Fatal("stale session appended")
 	}
 	m.cfg.Profiles["local"] = config.Profile{BaseURL: "https://example.org"}
-	if err := m.resume(m.log.path); err == nil {
+	if err := m.resume(t.Context(), m.log.path); err == nil {
 		t.Fatal("endpoint change accepted")
 	}
 	t.Chdir(t.TempDir())
-	next.sessions()
+	next.sessions(t.Context())
 	if len(next.choices) != 0 {
 		t.Fatal("sessions crossed workspace")
 	}

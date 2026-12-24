@@ -23,7 +23,7 @@ data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"outpu
 data: {"type":"message_stop"}
 `},
 		{"gemini", "/models/demo:streamGenerateContent?alt=sse", "X-Goog-Api-Key", "functionDeclarations", "functionResponse", `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}
-data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"file"}},"thoughtSignature":"sig"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":8}}
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"file"}},"thoughtSignature":"sig"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":8,"promptTokenCount":3}}
 `},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
@@ -46,7 +46,7 @@ data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","a
 			history := []Message{{Role: "system", Content: "test"}, {Role: "user", Content: "read"}}
 			var text string
 			msg, n, err := client.Stream(t.Context(), history, tools, func(delta string) { text += delta })
-			if err != nil || n != 8 || text != "ok" || len(msg.Calls) != 1 || msg.Calls[0].Function.Arguments != `{"path":"file"}` {
+			if err != nil || n != 8 || msg.InputTokens != 3 || text != "ok" || len(msg.Calls) != 1 || msg.Calls[0].Function.Arguments != `{"path":"file"}` {
 				t.Fatal(msg, n, err)
 			}
 			history = append(history, msg, Message{Role: "tool", CallID: msg.Calls[0].ID, Content: "returned-value"})

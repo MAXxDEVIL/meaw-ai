@@ -80,3 +80,23 @@ key_env="CLOUD_KEY"`), 0600); err != nil {
 		t.Fatal("accepted plaintext remote endpoint")
 	}
 }
+
+func TestTheme(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MEAW_BASE_URL", "")
+	if err := AppendProfile("[theme]\nprimary='#abcdef'\n"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load()
+	if err != nil || c.Theme["primary"] != "#abcdef" {
+		t.Fatal(c, err)
+	}
+	if err := AppendProfile("text='not a color'\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted invalid theme")
+	}
+}

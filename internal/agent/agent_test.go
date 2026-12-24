@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,7 +65,11 @@ func TestApproval(t *testing.T) {
 		go s.Run(t.Context(), fake{t}, nil, "write demo", false, events)
 		var asked, finished bool
 		var tokens int
+		var phases []Activity
 		for e := range events {
+			if e.Activity != 0 {
+				phases = append(phases, e.Activity)
+			}
 			if e.Approval != nil {
 				if _, err := os.Stat("demo"); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("premature write")
@@ -76,6 +81,13 @@ func TestApproval(t *testing.T) {
 			if e.History != nil {
 				finished = true
 			}
+		}
+		want := []Activity{Thinking, Working}
+		if yes {
+			want = append(want, Thinking, Writing, Finished)
+		}
+		if !slices.Equal(phases, want) {
+			t.Fatal(phases)
 		}
 		data, err := os.ReadFile("demo")
 		if !asked || finished != yes || (yes && (string(data) != "hi" || tokens != 7)) || (!yes && !errors.Is(err, os.ErrNotExist)) {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -33,6 +34,7 @@ type entry struct {
 	Model, Provider         string
 	Messages                []llm.Message
 	Tokens                  int
+	LastUsage               int `json:",omitempty"`
 	Tasks                   []string
 	Done                    map[int]bool
 	Planning                bool
@@ -70,7 +72,7 @@ func (m *Model) appendEntry() error {
 		j.path = filepath.Join(dir, time.Now().Format("20060102-150405")+"-"+rand.Text()+".jsonl")
 	}
 	e := entry{Profile: m.cfg.Default, Endpoint: m.profile().BaseURL, Model: m.profile().Model, Provider: m.profile().Provider,
-		Chat: m.chat[j.chatLen:], Messages: m.history[j.historyLen:], Tokens: m.tokens,
+		Chat: m.chat[j.chatLen:], Messages: m.history[j.historyLen:], Tokens: m.tokens, LastUsage: m.lastUsage,
 		Tasks: m.tasks, Done: m.done, Planning: m.planning, Diffs: j.diffs}
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -98,7 +100,7 @@ func (m *Model) appendEntry() error {
 	return f.Sync()
 }
 
-func (m *Model) sessions() {
+func (m *Model) sessions(ctx context.Context) {
 	dir, err := workspaceDir()
 	if err != nil {
 		m.chat += "\n" + err.Error()
@@ -112,6 +114,9 @@ func (m *Model) sessions() {
 	m.choices = nil
 	m.choice = 0
 	for _, f := range files {
+		if ctx.Err() != nil {
+			return
+		}
 		if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".jsonl") {
 			path := filepath.Join(dir, f.Name())
 			label := strings.TrimSuffix(f.Name(), ".jsonl")
@@ -134,7 +139,7 @@ func (m *Model) sessions() {
 	}
 }
 
-func (m *Model) resume(path string) error {
+func (m *Model) resume(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -147,6 +152,9 @@ func (m *Model) resume(path string) error {
 	var diffs []string
 	var size int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		data, err := reader.ReadBytes('\n')
 		if err == io.EOF {
 			if len(data) > 0 {
@@ -177,6 +185,7 @@ func (m *Model) resume(path string) error {
 	m.cfg.Default = last.Profile
 	m.override = last.Model
 	m.chat, m.history, m.tokens = chat.String(), history, last.Tokens
+	m.lastUsage = last.LastUsage
 	m.tasks, m.done, m.planning = last.Tasks, last.Done, last.Planning
 	m.session = &agent.Session{}
 	m.log = journal{path: path, size: size, chatLen: len(m.chat), historyLen: len(history)}

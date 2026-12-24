@@ -10,6 +10,53 @@ import (
 	"github.com/MAXxDEVIL/meaw-ai/internal/config"
 )
 
+func TestCat(t *testing.T) {
+	m := workspace(t)
+	m.events = make(chan agent.Event)
+	m.cancel = func() {}
+	m.chat = "Meaw: "
+	update := func(msg tea.Msg) {
+		next, _ := m.Update(msg)
+		m = next.(Model)
+	}
+	update(agent.Event{Activity: agent.Thinking})
+	for _, size := range [][2]int{{80, 24}, {32, 14}, {32, 9}} {
+		m.width, m.height = size[0], size[1]
+		frames := make(map[string]bool)
+		for range 40 {
+			update(pulse{m.events})
+			view := m.render()
+			if !strings.Contains(view, "Thinking") || !strings.Contains(view, "Esc") || lipgloss.Width(view) > m.width || lipgloss.Height(view) > m.height {
+				t.Fatal(view)
+			}
+			frames[view] = true
+		}
+		if len(frames) < 8 {
+			t.Fatal("cat barely moved")
+		}
+	}
+	update(agent.Event{Activity: agent.Working})
+	if !strings.Contains(m.render(), "Working") {
+		t.Fatal(m.render())
+	}
+	update(agent.Event{Approval: make(chan bool, 1), Text: "review"})
+	frame := m.cat.frame
+	update(pulse{m.events})
+	if m.cat.frame != frame || strings.Contains(m.render(), "Working") {
+		t.Fatal("cat interrupted approval")
+	}
+	update(tea.KeyPressMsg{Code: 'y'})
+	update(agent.Event{Activity: agent.Writing, Text: "hello"})
+	if m.showCat() || m.chat != "Meaw: hello" {
+		t.Fatal("animation leaked into chat")
+	}
+	update(agent.Event{Activity: agent.Finished})
+	update(end{})
+	if !strings.Contains(m.render(), "(^‿^)") {
+		t.Fatal(m.render())
+	}
+}
+
 func TestNavigation(t *testing.T) {
 	var m tea.Model = New(config.Config{})
 	for _, step := range []struct {

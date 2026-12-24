@@ -128,7 +128,7 @@ type nativeChunk struct {
 		Content      struct{ Parts []json.RawMessage }
 		FinishReason string
 	}
-	UsageMetadata struct{ TotalTokenCount int }
+	UsageMetadata struct{ TotalTokenCount, PromptTokenCount int }
 }
 
 func parseNative(r io.Reader, gemini bool, emit func(string)) (Message, int, error) {
@@ -155,6 +155,9 @@ func parseNative(r io.Reader, gemini bool, emit func(string)) (Message, int, err
 			return Message{}, 0, bad
 		}
 		if gemini {
+			if e.UsageMetadata.PromptTokenCount > 0 {
+				out.InputTokens = e.UsageMetadata.PromptTokenCount
+			}
 			if e.UsageMetadata.TotalTokenCount > 0 {
 				output = e.UsageMetadata.TotalTokenCount
 			}
@@ -202,6 +205,7 @@ func parseNative(r io.Reader, gemini bool, emit func(string)) (Message, int, err
 		switch e.Type {
 		case "message_start":
 			input = e.Message.Usage.Input
+			out.InputTokens = input
 		case "content_block_start":
 			switch e.Block.Type {
 			case "tool_use":

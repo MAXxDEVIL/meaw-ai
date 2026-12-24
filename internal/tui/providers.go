@@ -71,6 +71,7 @@ func (m *Model) selectModel(arg string) {
 	m.tasks = nil
 	m.done = nil
 	m.tokens = 0
+	m.lastUsage = 0
 	m.chat = "New chat: " + name + " " + m.profile().Model
 }
 

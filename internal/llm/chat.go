@@ -28,11 +28,12 @@ type Call struct {
 	} `json:"function"`
 }
 type Message struct {
-	Role    string            `json:"role"`
-	Content string            `json:"content"`
-	Calls   []Call            `json:"tool_calls,omitempty"`
-	CallID  string            `json:"tool_call_id,omitempty"`
-	Parts   []json.RawMessage `json:"parts,omitempty"`
+	InputTokens int               `json:"-"`
+	Role        string            `json:"role"`
+	Content     string            `json:"content"`
+	Calls       []Call            `json:"tool_calls,omitempty"`
+	CallID      string            `json:"tool_call_id,omitempty"`
+	Parts       []json.RawMessage `json:"parts,omitempty"`
 }
 
 type Client struct {
@@ -142,6 +143,7 @@ func parse(r io.Reader, emit func(string)) (Message, int, error) {
 			Error json.RawMessage
 			Usage struct {
 				Total int `json:"total_tokens"`
+				Input int `json:"prompt_tokens"`
 			}
 			Choices []struct {
 				Delta  Message
@@ -152,6 +154,9 @@ func parse(r io.Reader, emit func(string)) (Message, int, error) {
 			return Message{}, 0, errors.New("invalid provider stream or API error")
 		}
 		tokens += chunk.Usage.Total
+		if chunk.Usage.Input > 0 {
+			answer.InputTokens = chunk.Usage.Input
+		}
 		for _, choice := range chunk.Choices {
 			if finished {
 				return Message{}, 0, errors.New("unexpected extra choice")

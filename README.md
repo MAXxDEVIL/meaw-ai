@@ -69,6 +69,43 @@ Keep keys in environment variables. Setting `MEAW_BASE_URL` adds and selects an 
 
 Use `/model` to list profiles, `/model NAME` to start a fresh chat, `/config` to check the selected endpoint and model, and `/quit` to exit. Press F1 for help, PgUp/PgDn to scroll, and Esc to cancel.
 
+## Terminal controls
+
+Press Enter to send. Use Alt+Enter for a newline (Shift+Enter or Ctrl+J also work when the terminal distinguishes them). Pasted lines stay together. The composer grows to five rows and scrolls longer drafts.
+
+| Keys | Action |
+| --- | --- |
+| F1 | Show shortcuts. PgUp/PgDn scroll the list. |
+| F2 or `/commands` | Search command names and descriptions. Enter fills the prompt; review it and press Enter again to run. |
+| `/`, then ↑/↓ and Right | Choose and complete a slash command. Tab still switches panes. |
+| F3 or `/agent` | Select Build or Plan. Ctrl+P still toggles planning. |
+| F4 or `/tools` | Inspect completed tool calls. Enter expands a call; Esc collapses it. Arguments and results each have an 8 KiB preview limit. Approval screens show the full proposal. |
+| F5 or `/model` | Select a model. Use a new tab first to keep the current conversation open. |
+| F6 or `/next` | Cycle chat tabs. The header marks the active tab. |
+| F7 or `/new` | Start another chat. Drafts, model selection, undo and session grants stay with each tab. |
+| `/close` | Close the current tab while keeping at least one open. Saved journals remain available through `/sessions`. |
+
+Session switching is available while idle. Opening a saved session activates its existing tab or loads it into a new tab. Esc cancels journal loading. Drafts last until the application exits.
+
+The header shows cumulative reported tokens and the last request’s input token count. A dash means unavailable. Input tokens describe the context sent to the model, not its maximum capacity. The transcript styles Markdown headings, bullets, quotes, bold, inline code and fenced code. Lightweight highlighting recognizes common keywords, numbers, comments and strings. Exports keep the original text.
+
+### Colors
+
+Override any of these defaults in `~/.meaw/config.toml`. Each value must be a quoted `#RRGGBB` color. Set `NO_COLOR=1` for monochrome terminals.
+
+```toml
+[theme]
+background = "#0D0D12"
+surface = "#17171F"
+primary = "#926EE4"
+secondary = "#B794F6"
+text = "#E4E4E7"
+muted = "#858595"
+success = "#50FA7B"
+error = "#FF5555"
+warning = "#F1FA8C"
+```
+
 ## Providers and accounts
 
 Type `/connect` to choose a connection method. Use ↑/↓ and Enter to select, or Esc to cancel. The Status row shows the active profile. Open it for the full list.

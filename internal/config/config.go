@@ -47,6 +47,15 @@ func presets() map[string]Profile {
 type Config struct {
 	Default  string
 	Profiles map[string]Profile
+	Theme    map[string]string
+}
+
+func DefaultTheme() map[string]string {
+	return map[string]string{
+		"background": "#0D0D12", "surface": "#17171F", "primary": "#926EE4",
+		"secondary": "#B794F6", "text": "#E4E4E7", "muted": "#858595",
+		"success": "#50FA7B", "error": "#FF5555", "warning": "#F1FA8C",
+	}
 }
 
 func Load() (Config, error) {
@@ -58,6 +67,13 @@ func Load() (Config, error) {
 	_, err = toml.DecodeFile(filepath.Join(home, ".meaw", "config.toml"), &c)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return c, err
+	}
+	defaults := DefaultTheme()
+	hex := regexp.MustCompile(`^#[a-fA-F0-9]{6}$`)
+	for key, value := range c.Theme {
+		if defaults[key] == "" || !hex.MatchString(value) {
+			return c, fmt.Errorf("invalid theme.%s: expected a known color and #RRGGBB", key)
+		}
 	}
 	if c.Profiles == nil {
 		c.Profiles = make(map[string]Profile)

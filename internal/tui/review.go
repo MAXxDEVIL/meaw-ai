@@ -33,11 +33,13 @@ func (m Model) planWidth() int {
 	}
 	return m.width - m.chatWidth()
 }
-func (m Model) planMax() int { return max(0, len(m.planRows(m.planWidth(), false))-max(1, m.height-7)) }
+func (m Model) planMax() int {
+	return max(0, len(m.planRows(m.planWidth(), false))-max(1, m.height-7-m.extraRows()))
+}
 func (m Model) planView() string {
 	rows := m.planRows(m.planWidth(), false)
 	start := min(m.planScroll, m.planMax())
-	return strings.Join(rows[start:min(len(rows), start+m.height-7)], "\n")
+	return strings.Join(rows[start:min(len(rows), start+m.height-7-m.extraRows())], "\n")
 }
 
 func (m Model) reviewRows() []string {
@@ -52,11 +54,11 @@ func (m Model) reviewRows() []string {
 		style := lipgloss.NewStyle()
 		switch {
 		case strings.HasPrefix(line, "+"):
-			style = style.Foreground(lipgloss.Color("#62D99D"))
+			style = style.Foreground(lipgloss.Color(m.cfg.Theme["success"]))
 		case strings.HasPrefix(line, "-"):
-			style = style.Foreground(lipgloss.Color("#FF8383"))
+			style = style.Foreground(lipgloss.Color(m.cfg.Theme["error"]))
 		case strings.HasPrefix(line, "@@"):
-			style = style.Foreground(lipgloss.Color("#81BCFF"))
+			style = style.Foreground(lipgloss.Color(m.cfg.Theme["secondary"]))
 		}
 		for _, row := range lines(line, m.width) {
 			rows = append(rows, style.Render(row))

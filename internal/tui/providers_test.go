@@ -127,7 +127,7 @@ func TestLoginAndSwitch(t *testing.T) {
 	m.selectModel("cloud custom")
 	m.record()
 	restored := New(m.cfg)
-	if err := restored.resume(m.log.path); err != nil || restored.profile().Model != "custom" {
+	if err := restored.resume(t.Context(), m.log.path); err != nil || restored.profile().Model != "custom" {
 		t.Fatal("model override lost")
 	}
 	m.credentials("/logout")
